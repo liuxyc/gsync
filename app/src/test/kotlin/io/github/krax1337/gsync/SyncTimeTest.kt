@@ -2,6 +2,7 @@ package io.github.krax1337.gsync
 
 import io.github.krax1337.gsync.protocol.ClockBlocks
 import io.github.krax1337.gsync.protocol.Feature
+import io.github.krax1337.gsync.protocol.Trigger
 import io.github.krax1337.gsync.protocol.WatchProfiles
 import io.github.krax1337.gsync.protocol.timeFrame
 import io.github.krax1337.gsync.protocol.toHex
@@ -61,7 +62,7 @@ class SyncTimeTest {
     @Test
     fun `time reaches the watch on a whole second`() = runTest {
         val watch = FakeWatch(this, roundTripMs = 40)
-        val time = session(watch).syncTime(zone) { start + currentTime }.time
+        val time = session(watch).syncTime(zone, Trigger.CONNECT) { start + currentTime }.time
         val setTo = time.setToMs
 
         assertEquals(0, setTo % 1000)
@@ -79,7 +80,7 @@ class SyncTimeTest {
     @Test
     fun `the three clock blocks are read and written back before the time`() = runTest {
         val watch = FakeWatch(this, roundTripMs = 40)
-        session(watch).syncTime(zone) { start + currentTime }
+        session(watch).syncTime(zone, Trigger.CONNECT) { start + currentTime }
 
         assertEquals(
             listOf("051D001D00240024012402", "031E001E001E00", "061F001F061F011F071F021F08"),
@@ -108,7 +109,7 @@ class SyncTimeTest {
     @Test
     fun `home slot carries the coordinates of the Casio city with the same clock`() = runTest {
         val watch = FakeWatch(this, roundTripMs = 40)
-        session(watch).syncTime(zone) { start + currentTime }
+        session(watch).syncTime(zone, Trigger.CONNECT) { start + currentTime }
 
         val records = watch.writes[1].third.drop(ClockBlocks.ZONE_SIZE).chunked(22).map { ByteBuffer.wrap(it.toByteArray()) }
         fun header(record: ByteBuffer) = ByteArray(5).also { record.get(0, it) }.toHex()
@@ -136,7 +137,7 @@ class SyncTimeTest {
             if (watch.writes.size >= 3) slip += 370
             start + currentTime + slip
         }
-        val time = session(watch).syncTime(zone, now).time
+        val time = session(watch).syncTime(zone, Trigger.CONNECT, now).time
         val setTo = time.setToMs
 
         val frame = watch.writes.last().third

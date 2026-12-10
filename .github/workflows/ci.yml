@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, experiment/gw-b5600-auto-immediate]
   pull_request:
 
 permissions: {}
@@ -28,3 +28,10 @@ jobs:
       - run: mise run test
       # The release variant too: it is the one that goes through R8.
       - run: mise run apk
+      - name: Upload the timing experiment APK
+        if: github.repository == 'liuxyc/gsync' && github.ref == 'refs/heads/experiment/gw-b5600-auto-immediate'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: GSync-GWB5600-Timing-Test
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error

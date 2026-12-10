@@ -94,10 +94,10 @@ class WatchSession(private val link: WatchLink, private val profile: WatchProfil
      *
      * The watch only takes a new time after its clock tables have been written back: three blocks
      * (see [ClockBlocks]) or a row of registers (see [ClockRegisters]), depending on the model.
-     * The time itself is written so that it reaches the watch on a whole second: correct whether
-     * or not the firmware honours the sub-second byte.
+     * Normally the time write targets a whole second. The GW-B5600 automatic-sync experiment
+     * sends it immediately after the final register to test the effect of that delay.
      */
-    suspend fun syncTime(zoneId: ZoneId, nowMs: () -> Long): TimeSync =
+    suspend fun syncTime(zoneId: ZoneId, trigger: Trigger, nowMs: () -> Long): TimeSync =
         when (profile.timeProtocol) {
             TimeProtocol.CLOCK_BLOCKS -> {
                 val home = HomeLocation.of(zoneId, Instant.ofEpochMilli(nowMs()))
@@ -116,7 +116,14 @@ class WatchSession(private val link: WatchLink, private val profile: WatchProfil
                     write(register)
                     label to register
                 }
-                TimeSync(writeTimeOnSecond(zoneId, nowMs), read, ClockRegisters.cityNames(read.map { it.second }))
+                val time = if (trigger == Trigger.AUTO_SYNC && profile.model.removeSuffix("#") == "GW-B5600") {
+                    val idleSince = monotonicMs()
+                    val lead = transmitLeadMs()
+                    writeTime(nowMs() + lead, zoneId, lead, idleSince, late = false)
+                } else {
+                    writeTimeOnSecond(zoneId, nowMs)
+                }
+                TimeSync(time, read, ClockRegisters.cityNames(read.map { it.second }))
             }
         }
 

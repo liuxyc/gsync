@@ -377,7 +377,7 @@ class WatchManager(private val context: Context) : WatchActions {
     private suspend fun syncTime(peer: Connected, trigger: Trigger) {
         val adjust = store.saved.first().watch(peer.address)?.fineAdjustMs ?: 0
         val zone = ZoneId.systemDefault()
-        val sync = peer.session.syncTime(zone) { clock.now().epochMs + adjust }
+        val sync = peer.session.syncTime(zone, trigger) { clock.now().epochMs + adjust }
         val reading = clock.now()
         val record = SyncRecord(
             atMs = sync.time.setToMs - adjust,
