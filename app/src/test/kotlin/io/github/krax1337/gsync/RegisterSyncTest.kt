@@ -1,6 +1,7 @@
 package io.github.krax1337.gsync
 
 import io.github.krax1337.gsync.protocol.Feature
+import io.github.krax1337.gsync.protocol.Trigger
 import io.github.krax1337.gsync.protocol.WatchProfiles
 import io.github.krax1337.gsync.protocol.frameOf
 import io.github.krax1337.gsync.protocol.timeFrame
@@ -78,7 +79,7 @@ class RegisterSyncTest {
     @Test
     fun `every register is read and written back unchanged before the time`() = runTest {
         val watch = FakeWatch(this, roundTripMs = 40)
-        val sync = session(watch, "CASIO GW-B5600").syncTime(zone) { start + currentTime }
+        val sync = session(watch, "CASIO GW-B5600").syncTime(zone, Trigger.CONNECT) { start + currentTime }
 
         // Six clocks: three summer time registers, six zones, six cities.
         val registers = listOf("1D00", "1D02", "1D04") + (0..5).map { "1E0$it" } + (0..5).map { "1F0$it" }
@@ -89,7 +90,7 @@ class RegisterSyncTest {
     @Test
     fun `what the watch sent is kept for a bug report under short labels`() = runTest {
         val watch = FakeWatch(this, roundTripMs = 40)
-        val sync = session(watch, "CASIO GW-B5600").syncTime(zone) { start + currentTime }
+        val sync = session(watch, "CASIO GW-B5600").syncTime(zone, Trigger.CONNECT) { start + currentTime }
 
         assertEquals(
             listOf("dst0", "dst2", "dst4") + (0..5).map { "zone$it" } + (0..5).map { "city$it" },
@@ -101,7 +102,7 @@ class RegisterSyncTest {
     @Test
     fun `time reaches a register watch on a whole second`() = runTest {
         val watch = FakeWatch(this, roundTripMs = 40)
-        val setTo = session(watch, "CASIO GW-B5600").syncTime(zone) { start + currentTime }.time.setToMs
+        val setTo = session(watch, "CASIO GW-B5600").syncTime(zone, Trigger.CONNECT) { start + currentTime }.time.setToMs
 
         // Fifteen registers at 80 ms each end 1.45 s past the minute: the next whole second is the second one.
         assertEquals(Instant.parse("2026-11-21T07:30:02Z").toEpochMilli(), setTo)
@@ -111,9 +112,22 @@ class RegisterSyncTest {
     }
 
     @Test
+    fun `GW-B5600 automatic sync sends current time immediately after all register writes`() = runTest {
+        val watch = FakeWatch(this, roundTripMs = 40)
+        val sync = session(watch, "CASIO GW-B5600").syncTime(zone, Trigger.AUTO_SYNC) { start + currentTime }
+        val registers = listOf("1D00", "1D02", "1D04") + (0..5).map { "1E0$it" } + (0..5).map { "1F0$it" }
+        val expected = start + registers.size * 80L + 10L
+        val frame = timeFrame(LocalDateTime.ofInstant(Instant.ofEpochMilli(expected), zone))
+        assertEquals(watch.echoed(*registers.toTypedArray()) + "write ${frame.toHex()}", watch.log)
+        assertEquals(0L, sync.time.idleMs)
+        assertEquals(expected, sync.time.setToMs)
+        assertEquals(1200L, watch.lastWriteAt)
+    }
+
+    @Test
     fun `a watch with two clocks has one summer time register and two zones and cities`() = runTest {
         val watch = FakeWatch(this, roundTripMs = 40)
-        session(watch, "CASIO GA-B2100").syncTime(zone) { start + currentTime }
+        session(watch, "CASIO GA-B2100").syncTime(zone, Trigger.CONNECT) { start + currentTime }
 
         assertEquals(watch.echoed("1D00", "1E00", "1E01", "1F00", "1F01"), watch.log.dropLast(1))
     }
@@ -121,7 +135,7 @@ class RegisterSyncTest {
     @Test
     fun `a watch that keeps home time records gets those back instead of city names`() = runTest {
         val watch = FakeWatch(this, roundTripMs = 40)
-        val sync = session(watch, "CASIO GBD-200").syncTime(zone) { start + currentTime }
+        val sync = session(watch, "CASIO GBD-200").syncTime(zone, Trigger.CONNECT) { start + currentTime }
 
         assertEquals(watch.echoed("1D00", "1E00", "1E01", "2400", "2401"), watch.log.dropLast(1))
         assertEquals(listOf("dst0", "zone0", "zone1", "slot0", "slot1"), sync.read.map { it.first })
@@ -132,7 +146,7 @@ class RegisterSyncTest {
     @Test
     fun `a watch without city registers is not asked for any`() = runTest {
         val watch = FakeWatch(this, roundTripMs = 40)
-        val sync = session(watch, "CASIO ABL-100WE").syncTime(zone) { start + currentTime }
+        val sync = session(watch, "CASIO ABL-100WE").syncTime(zone, Trigger.CONNECT) { start + currentTime }
 
         assertEquals(watch.echoed("1D00", "1E00", "1E01"), watch.log.dropLast(1))
         assertEquals("write 09", watch.log.last().take(8))
@@ -149,7 +163,7 @@ class RegisterSyncTest {
             4 to name("", 0x00),
         )
         val watch = FakeWatch(this, roundTripMs = 40, cities)
-        val sync = session(watch, "CASIO GMW-B5000").syncTime(zone) { start + currentTime }
+        val sync = session(watch, "CASIO GMW-B5000").syncTime(zone, Trigger.CONNECT) { start + currentTime }
 
         assertEquals(mapOf(0 to "TOKYO", 1 to "NEW YORK", 3 to "F.DE NORONHA"), sync.cityNames)
     }
