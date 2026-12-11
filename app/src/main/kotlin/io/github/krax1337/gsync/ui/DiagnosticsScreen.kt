@@ -9,6 +9,10 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import io.github.krax1337.gsync.watch.WatchActions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
@@ -21,32 +25,45 @@ import kotlinx.coroutines.launch
 
 /** Sync diagnostics to copy into a bug report. */
 @Composable
-internal fun DiagnosticsScreen(padding: PaddingValues, diagnostics: String?, onBack: () -> Unit) {
+internal fun DiagnosticsScreen(padding: PaddingValues, diagnostics: String?, actions: WatchActions, onBack: () -> Unit) {
+    val history = produceState("", actions, diagnostics) { value = actions.diagnosticHistory() }
     Column(modifier = Modifier.fillMaxSize().padding(padding)) {
         PageTopBar(title = "Diagnostics", onBack = onBack)
         ScreenColumn(PaddingValues(0.dp)) {
             Text(
-                text = "The latest failed sync and the timing and clock tables from the last successful sync. " +
-                    "Attach this to a bug report. It includes the coordinates of the home city.",
+                text = "Copy the listener history and the last eight Bluetooth connections across paired watches. " +
+                    "Clock tables include the home city coordinates.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Gap()
-            if (diagnostics == null) {
-                EmptyCard(title = "Nothing yet", text = "Sync the watch once.")
+            CopyButton {
+                listOfNotNull(diagnostics, actions.diagnosticHistory()).joinToString("\n\n")
+            }
+            Gap()
+            val expanded = remember { mutableStateOf(false) }
+            Button(onClick = { expanded.value = !expanded.value }) {
+                Text(if (expanded.value) "Hide connection history" else "Show connection history")
+            }
+            if (expanded.value) {
+                history.value.lines().chunked(32).forEach { lines ->
+                    Text(lines.joinToString("\n"), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                }
+            }
+            val preview = diagnostics.orEmpty()
+            if (preview.isBlank()) {
+                EmptyCard(title = "No connections recorded yet", text = "Background listener events are saved automatically.")
             } else {
                 Panel {
                     SelectionContainer {
                         Text(
-                            text = diagnostics,
+                            text = preview,
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.padding(16.dp),
                         )
                     }
                 }
-                Gap()
-                CopyButton(diagnostics)
             }
         }
     }
@@ -54,7 +71,7 @@ internal fun DiagnosticsScreen(padding: PaddingValues, diagnostics: String?, onB
 
 /** Puts [text] on the clipboard. The system shows its own confirmation, so the app adds none. */
 @Composable
-private fun CopyButton(text: String) {
+private fun CopyButton(report: suspend () -> String) {
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -62,7 +79,7 @@ private fun CopyButton(text: String) {
         onClick = {
             haptics.confirm()
             scope.launch {
-                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("G-Sync diagnostics", text)))
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("G-Sync diagnostics", report())))
             }
         },
     ) {

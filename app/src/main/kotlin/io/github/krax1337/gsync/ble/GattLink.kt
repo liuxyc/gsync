@@ -44,7 +44,7 @@ class LinkLostException(message: String) : IOException(message)
  * One operation is in flight at a time.
  */
 @SuppressLint("MissingPermission") // The service only runs once Bluetooth permissions are granted.
-class GattLink private constructor() : WatchLink, AutoCloseable {
+class GattLink private constructor(internal val record: (String) -> Unit) : WatchLink, AutoCloseable {
     private lateinit var gatt: BluetoothGatt
     private lateinit var requestChar: BluetoothGattCharacteristic
     private lateinit var featureChar: BluetoothGattCharacteristic
@@ -52,6 +52,8 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
     private var blockChar: BluetoothGattCharacteristic? = null
     private var recordRequestChar: BluetoothGattCharacteristic? = null
     private var recordChar: BluetoothGattCharacteristic? = null
+
+    internal var observeAutomaticTime = false
 
     private val ready = CompletableDeferred<Unit>()
     private val lost = CompletableDeferred<String>()
@@ -122,9 +124,13 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
     /** Suspends until the connection ends and returns why. */
     suspend fun awaitLost(): String = lost.await()
 
-    fun disconnect() = gatt.disconnect()
+    fun disconnect() {
+        record("app requested disconnect")
+        gatt.disconnect()
+    }
 
     override fun close() {
+        record("app closing GATT")
         fail("Closed")
         gatt.disconnect()
         gatt.close()
@@ -151,13 +157,13 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
 
     private suspend fun send(characteristic: BluetoothGattCharacteristic, bytes: ByteArray, writeType: Int) {
         val trace = syncTrace
-        if (trace != null) {
-            val channel = characteristic.uuid.toString().substring(4, 8)
-            val opcode = if (characteristic.uuid == FEATURE || characteristic.uuid == REQUEST) {
-                bytes.firstOrNull()?.toUByte()?.toString(16)?.padStart(2, '0')
-            } else null
-            trace.event("submit char=$channel opcode=${opcode ?: "-"} bytes=${bytes.size}")
-        }
+        val channel = characteristic.uuid.toString().substring(4, 8)
+        val opcode = bytes.firstOrNull()?.toInt()?.and(255)
+        val timeWrite = characteristic.uuid == FEATURE && opcode == Feature.TIME
+        val extended = timeWrite && observeAutomaticTime
+        val message = "submit char=$channel ${frameSummary(bytes)} type=$writeType props=${characteristic.properties}"
+        record(message)
+        trace?.event(message)
         var started = gatt.writeCharacteristic(characteristic, bytes, writeType)
         // Android lets one write at a time through to a device, whichever app it comes from: with
         // another watch app on the phone talking to the same watch, ours has to wait its turn.
@@ -167,13 +173,26 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
             waitedMs += BUSY_RETRY_MS
             started = gatt.writeCharacteristic(characteristic, bytes, writeType)
         }
+        record("submit result=$started busy_wait_ms=$waitedMs")
         trace?.event("submit result=$started busy_wait_ms=$waitedMs")
+        if (timeWrite && started != BluetoothStatusCodes.SUCCESS) record("0x09 outcome=local_submit_refused status=$started")
         if (started != BluetoothStatusCodes.SUCCESS) throw LinkLostException("Write refused by Bluetooth stack ($started)")
-        val status = withTimeoutOrNull(BLOCK_TIMEOUT_MS) { writeAcks.receive() }
+        val status = (if (extended) {
+            try {
+                observeTimeWrite(record) { writeAcks.receive() }
+            } catch (e: LinkLostException) {
+                record("0x09 outcome=link_lost_before_callback detail=${e.message}")
+                throw e
+            }
+        } else {
+            withTimeoutOrNull(BLOCK_TIMEOUT_MS) { writeAcks.receive() }
+        })
             ?: run {
+                record("write callback timeout char=$channel wait_ms=${if (extended) 35000 else BLOCK_TIMEOUT_MS} result=unconfirmed")
                 trace?.event("write callback timeout")
                 throw LinkLostException("Write of ${bytes.size} bytes was not acknowledged")
             }
+        if (timeWrite) record("0x09 outcome=gatt_callback status=$status")
         if (status != BluetoothGatt.GATT_SUCCESS) throw ProtocolException("Watch refused ${bytes.take(2).toByteArray().toHex()}… (status $status)")
     }
 
@@ -182,6 +201,7 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
         val config = characteristic.getDescriptor(CLIENT_CONFIG) ?: throw ProtocolException(NO_RECORDS)
         gatt.setCharacteristicNotification(characteristic, true)
         val started = gatt.writeDescriptor(config, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        if (timeWrite && started != BluetoothStatusCodes.SUCCESS) record("0x09 outcome=local_submit_refused status=$started")
         if (started != BluetoothStatusCodes.SUCCESS) throw LinkLostException("Subscription refused by Bluetooth stack ($started)")
         val status = withTimeoutOrNull(BLOCK_TIMEOUT_MS) { subscriptions.receive() }
             ?: throw LinkLostException("Subscription was not acknowledged")
@@ -216,10 +236,11 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            record("connection state=$newState status=$status")
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 // Short connection interval: the whole exchange takes about a second, and the
                 // time write lands within a few milliseconds of when it was issued.
-                gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                record("high connection priority requested=${gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)}")
                 if (!gatt.discoverServices()) fail("Service discovery did not start")
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 syncTrace?.event("disconnected status=$status")
@@ -228,12 +249,16 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            record("services discovered status=$status")
             val service = gatt.getService(SERVICE)
             val request = service?.getCharacteristic(REQUEST)
             val feature = service?.getCharacteristic(FEATURE)
             if (status != BluetoothGatt.GATT_SUCCESS || request == null || feature == null) {
                 return fail("Not a supported Casio watch (status $status)")
             }
+            record("features request_props=${request.properties} data_props=${feature.properties} " +
+                "service_count=${gatt.services.size} casio_chars=" +
+                service.characteristics.joinToString(",") { "${it.uuid.toString().substring(4, 8)}/${it.properties}" })
             requestChar = request
             featureChar = feature
             blockRequestChar = service.getCharacteristic(BLOCK_REQUEST)
@@ -246,6 +271,7 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            record("descriptor write char=${descriptor.characteristic.uuid.toString().substring(4, 8)} status=$status")
             // Once the link is ready, the only subscriptions are those an operation is waiting for.
             if (ready.isCompleted) {
                 subscriptions.trySend(status)
@@ -254,12 +280,22 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
             if (status == BluetoothGatt.GATT_SUCCESS) subscribeNext(gatt) else fail("Could not subscribe to the watch (status $status)")
         }
 
+        override fun onPhyUpdate(gatt: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {
+            record("PHY tx=$txPhy rx=$rxPhy status=$status")
+        }
+
+        override fun onServiceChanged(gatt: BluetoothGatt) {
+            record("remote services changed")
+        }
+
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            record("MTU=$mtu status=$status")
             // A refused MTU is not fatal: Android then splits long writes itself.
             ready.complete(Unit)
         }
 
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            if (characteristic.uuid == FEATURE) record("notification char=002d ${frameSummary(value)}")
             when (characteristic.uuid) {
                 FEATURE -> notifications.trySend(value)
                 BLOCK -> blockPieces.trySend(value)
@@ -269,6 +305,7 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            record("write callback char=${characteristic.uuid.toString().substring(4, 8)} status=$status")
             syncTrace?.event("write callback char=${characteristic.uuid.toString().substring(4, 8)} status=$status")
             writeAcks.trySend(status)
         }
@@ -295,8 +332,9 @@ class GattLink private constructor() : WatchLink, AutoCloseable {
         private const val NO_RECORDS = "This watch has no record characteristics"
 
         /** Connects to an advertising watch and returns once it is ready for requests. */
-        suspend fun open(context: Context, device: BluetoothDevice): GattLink {
-            val link = GattLink()
+        suspend fun open(context: Context, device: BluetoothDevice, record: (String) -> Unit): GattLink {
+            val link = GattLink(record)
+            record("connectGatt start")
             // The replacement (BluetoothGattConnectionSettings) only exists from API 37.
             @Suppress("DEPRECATION")
             link.gatt = device.connectGatt(context, false, link.callback, BluetoothDevice.TRANSPORT_LE)
@@ -319,3 +357,15 @@ private fun Channel<ByteArray>.drain() {
 }
 
 private fun ByteArray.startsWith(prefix: ByteArray): Boolean = size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
+
+
+/** Limit raw frames to the clock exchange and device error replies. */
+private fun frameSummary(bytes: ByteArray): String {
+    val opcode = bytes.firstOrNull()?.toInt()?.and(255)
+    val raw = when (opcode) {
+        Feature.TIME, Feature.TRIGGER, Feature.AUTO_SYNC, Feature.DST_STATE, Feature.ZONE, Feature.CITY_NAME, 0x39, Feature.ERROR ->
+            " frame=" + bytes.take(32).toByteArray().toHex()
+        else -> ""
+    }
+    return "opcode=${opcode?.toString(16)?.padStart(2, '0') ?: "-"} bytes=${bytes.size}$raw"
+}

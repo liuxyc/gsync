@@ -104,6 +104,7 @@ data class WatchState(
 
 /** What the UI can ask for. Edits are persisted first and reach the watch at the next opportunity. */
 interface WatchActions {
+    suspend fun diagnosticHistory(): String = ""
     /** Nearby Casio watches that are advertising right now and not paired yet. */
     fun discover(): Flow<Watch>
 

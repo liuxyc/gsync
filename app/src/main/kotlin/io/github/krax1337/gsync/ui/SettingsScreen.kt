@@ -102,7 +102,7 @@ internal fun SettingsScreen(
         when (page) {
             HelpPage.GUIDE -> GuideScreen(padding = padding, homeCity = state.homeCity, onBack = close)
             HelpPage.DIAGNOSTICS ->
-                DiagnosticsScreen(padding = padding, diagnostics = state.diagnostics, onBack = close)
+                DiagnosticsScreen(padding = padding, diagnostics = state.diagnostics, actions = actions, onBack = close)
             HelpPage.LICENCES -> LicencesScreen(padding = padding, onBack = close)
             null -> SettingsList(state, watch, profile, actions, padding, listScroll, onOpenHelp = onHelpPageChange)
         }
