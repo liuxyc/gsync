@@ -201,7 +201,6 @@ class GattLink private constructor(internal val record: (String) -> Unit) : Watc
         val config = characteristic.getDescriptor(CLIENT_CONFIG) ?: throw ProtocolException(NO_RECORDS)
         gatt.setCharacteristicNotification(characteristic, true)
         val started = gatt.writeDescriptor(config, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-        if (timeWrite && started != BluetoothStatusCodes.SUCCESS) record("0x09 outcome=local_submit_refused status=$started")
         if (started != BluetoothStatusCodes.SUCCESS) throw LinkLostException("Subscription refused by Bluetooth stack ($started)")
         val status = withTimeoutOrNull(BLOCK_TIMEOUT_MS) { subscriptions.receive() }
             ?: throw LinkLostException("Subscription was not acknowledged")
