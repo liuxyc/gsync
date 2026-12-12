@@ -40,6 +40,7 @@ class SyncService : Service() {
         )
         startForeground(NOTIFICATION_ID, notification(manager.state.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
 
+        manager.journal.listener("foreground service started")
         scope.launch {
             manager.run()
             stopSelf()
@@ -58,6 +59,7 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        (application as GsyncApp).manager.journal.listener("foreground service destroyed")
         scope.cancel()
         super.onDestroy()
     }
@@ -69,8 +71,10 @@ class SyncService : Service() {
             LinkState.BLUETOOTH_OFF -> getString(R.string.status_bluetooth_off)
             LinkState.CONNECTING, LinkState.SYNCING -> getString(R.string.status_syncing)
             LinkState.CONNECTED -> getString(R.string.status_connected)
-            LinkState.WAITING -> state.lastSync
-                ?.let { getString(R.string.status_last_sync, DateFormat.getTimeFormat(this).format(Date(it.atMs))) }
+            LinkState.WAITING -> state.unconfirmedSync
+                ?.let { getString(R.string.status_unconfirmed, DateFormat.getTimeFormat(this).format(Date(it.atMs))) }
+                ?: state.lastSync
+                    ?.let { getString(R.string.status_last_sync, DateFormat.getTimeFormat(this).format(Date(it.atMs))) }
                 ?: getString(R.string.status_waiting)
         }
         return Notification.Builder(this, CHANNEL)

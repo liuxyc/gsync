@@ -18,6 +18,7 @@ import io.github.krax1337.gsync.protocol.hexToFrame
 import io.github.krax1337.gsync.protocol.toHex
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.time.Instant
 
 /** What is kept for one paired watch: its last known state and the edits not yet written to it. */
 data class SavedWatch(
@@ -42,7 +43,25 @@ data class SavedWatch(
     val worldCities: List<String> = emptyList(),
     /** What the watch sent at the last sync, one labelled hex line each, for bug reports. */
     val syncData: List<String> = emptyList(),
+    val lastFailedSync: String? = null,
+    val unconfirmedSync: UnconfirmedSync? = null,
 )
+
+internal fun SavedWatch.diagnosticReport(): String? {
+    if (unconfirmedSync == null && lastFailedSync == null && syncData.isEmpty()) return null
+    return buildList {
+        add(watch.name)
+        unconfirmedSync?.let {
+            add("Time sent, unconfirmed: ${Instant.ofEpochMilli(it.atMs)} trigger=${it.trigger}")
+        }
+        lastFailedSync?.let { add(it) }
+        if (syncData.isNotEmpty()) {
+            add("Last successful sync:")
+            lastSync?.let { add("acknowledged at=${Instant.ofEpochMilli(it.atMs)} trigger=${it.trigger}") }
+            addAll(syncData)
+        }
+    }.joinToString("\n")
+}
 
 /** What survives a process restart. */
 data class Saved(
@@ -137,6 +156,11 @@ private fun decodeWatch(prefs: Preferences, address: String, prefix: String): Sa
         faceChoice = string("face")?.let { name -> FaceChoice.entries.firstOrNull { it.name == name } } ?: FaceChoice.AUTOMATIC,
         homeCity = string("home_city"),
         worldCities = string("world_cities")?.split('|').orEmpty(),
+        lastFailedSync = string("last_failed_sync"),
+        unconfirmedSync = long("unconfirmed_at")?.let { at ->
+            val trigger = string("unconfirmed_trigger")
+            Trigger.entries.firstOrNull { it.name == trigger }?.let { UnconfirmedSync(at, it) }
+        },
         syncData = string("sync_data")?.split('\n').orEmpty(),
     )
 }
@@ -174,5 +198,10 @@ private fun encodeWatch(saved: SavedWatch, prefs: MutablePreferences, prefix: St
     if (saved.faceChoice != FaceChoice.AUTOMATIC) string("face", saved.faceChoice.name)
     saved.homeCity?.let { string("home_city", it) }
     if (saved.worldCities.isNotEmpty()) string("world_cities", saved.worldCities.joinToString("|"))
+    saved.unconfirmedSync?.let {
+        long("unconfirmed_at", it.atMs)
+        string("unconfirmed_trigger", it.trigger.name)
+    }
+    saved.lastFailedSync?.let { string("last_failed_sync", it) }
     if (saved.syncData.isNotEmpty()) string("sync_data", saved.syncData.joinToString("\n"))
 }

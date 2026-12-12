@@ -40,6 +40,9 @@ enum class FaceChoice {
     SEGMENTS,
 }
 
+/** A submitted time write with no acknowledgment. Keep the last confirmed sync separately. */
+data class UnconfirmedSync(val atMs: Long, val trigger: Trigger)
+
 data class SyncRecord(
     /** Instant the watch was set to, epoch ms. */
     val atMs: Long,
@@ -76,6 +79,7 @@ data class WatchState(
     /** Steps the watch counted today, as read at the last sync. Null if it counts none or none were read. */
     val steps: Int? = null,
     val lastSync: SyncRecord? = null,
+    val unconfirmedSync: UnconfirmedSync? = null,
     val lastError: String? = null,
     val alarms: AlarmSet? = null,
     /** Start value of the watch's countdown timer, in seconds (1 s to 24 h). */
@@ -104,6 +108,8 @@ data class WatchState(
 
 /** What the UI can ask for. Edits are persisted first and reach the watch at the next opportunity. */
 interface WatchActions {
+    suspend fun diagnosticHistory(): String = ""
+
     /** Nearby Casio watches that are advertising right now and not paired yet. */
     fun discover(): Flow<Watch>
 

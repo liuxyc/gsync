@@ -1,11 +1,14 @@
 package io.github.krax1337.gsync
 
 import io.github.krax1337.gsync.protocol.Feature
+import io.github.krax1337.gsync.protocol.ProtocolException
+import io.github.krax1337.gsync.protocol.Trigger
 import io.github.krax1337.gsync.protocol.WatchProfiles
 import io.github.krax1337.gsync.protocol.frameOf
 import io.github.krax1337.gsync.protocol.timeFrame
 import io.github.krax1337.gsync.protocol.toHex
 import io.github.krax1337.gsync.protocol.u
+import io.github.krax1337.gsync.watch.MissingWriteAck
 import io.github.krax1337.gsync.watch.WatchLink
 import io.github.krax1337.gsync.watch.WatchSession
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -14,7 +17,9 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
+import java.io.IOException
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -38,6 +43,7 @@ class RegisterSyncTest {
     ) : WatchLink {
         /** Every exchange in order: `read` and the request, or `write` and the frame. */
         val log = ArrayList<String>()
+        var onWrite: (ByteArray) -> Unit = {}
 
         /** What the watch answered, by request. */
         val answers = LinkedHashMap<String, String>()
@@ -58,6 +64,7 @@ class RegisterSyncTest {
         override suspend fun write(frame: ByteArray) {
             log += "write ${frame.toHex()}"
             lastWriteAt = scope.currentTime
+            onWrite(frame)
             delay(roundTripMs)
         }
 
@@ -74,6 +81,53 @@ class RegisterSyncTest {
 
     /** What a sync of a watch with these [registers] looks like up to the time: each read, then written back as it came. */
     private fun FakeWatch.echoed(vararg registers: String) = registers.flatMap { listOf("read $it", "write ${answers.getValue(it)}") }
+
+    @Test
+    fun `a missing final ack on GW-B5600 one-shot connections is unconfirmed and never retried`() = runTest {
+        for (trigger in listOf(Trigger.TIME_BUTTON, Trigger.AUTO_SYNC)) {
+            val watch = FakeWatch(this, roundTripMs = 40)
+            watch.onWrite = { if (it.u(0) == Feature.TIME) throw MissingWriteAck("timeout") }
+            val reference = Instant.parse("2026-12-12T02:03:09.250Z").toEpochMilli() - currentTime
+            val sync = session(watch, "CASIO GW-B5600").syncTime(ZoneId.of("Asia/Shanghai"), trigger) {
+                reference + currentTime + 5000
+            }
+            assertEquals(null, sync.time.ackMs)
+            assertEquals(15, sync.time.roundTripsMs.size)
+            assertEquals(31, watch.log.size)
+            assertEquals("write 09EA070C0C0A0310060001", watch.log.last())
+        }
+    }
+
+    @Test
+    fun `one-shot writes still report refused submissions and explicit errors`() = runTest {
+        for (failure in listOf(IOException("submission refused"), ProtocolException("GATT status 3"))) {
+            val watch = FakeWatch(this, roundTripMs = 40)
+            watch.onWrite = { if (it.u(0) == Feature.TIME) throw failure }
+            val result = runCatching {
+                session(watch, "CASIO GW-B5600").syncTime(zone, Trigger.AUTO_SYNC) { start + currentTime }
+            }
+            assertSame(failure, result.exceptionOrNull())
+        }
+    }
+
+    @Test
+    fun `table writes, persistent connections, phone finder and other models require acks`() = runTest {
+        val cases = listOf(
+            Triple("GW-B5600", Trigger.AUTO_SYNC, Feature.CITY_NAME),
+            Triple("GW-B5600", Trigger.CONNECT, Feature.TIME),
+            Triple("GW-B5600", Trigger.FIND_PHONE, Feature.TIME),
+            Triple("GMW-B5000", Trigger.AUTO_SYNC, Feature.TIME),
+        )
+        for ((model, trigger, opcode) in cases) {
+            val watch = FakeWatch(this, roundTripMs = 40)
+            val failure = MissingWriteAck("timeout")
+            watch.onWrite = { if (it.u(0) == opcode) throw failure }
+            val result = runCatching {
+                session(watch, "CASIO $model").syncTime(zone, trigger) { start + currentTime }
+            }
+            assertSame(failure, result.exceptionOrNull())
+        }
+    }
 
     @Test
     fun `every register is read and written back unchanged before the time`() = runTest {

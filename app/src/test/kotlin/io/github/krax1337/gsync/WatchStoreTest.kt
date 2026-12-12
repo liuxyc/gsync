@@ -15,8 +15,10 @@ import io.github.krax1337.gsync.watch.ClockSource
 import io.github.krax1337.gsync.watch.Saved
 import io.github.krax1337.gsync.watch.SavedWatch
 import io.github.krax1337.gsync.watch.SyncRecord
+import io.github.krax1337.gsync.watch.UnconfirmedSync
 import io.github.krax1337.gsync.watch.Watch
 import io.github.krax1337.gsync.watch.decode
+import io.github.krax1337.gsync.watch.diagnosticReport
 import io.github.krax1337.gsync.watch.encode
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -24,6 +26,22 @@ import org.junit.Test
 class WatchStoreTest {
     private val first = Watch("D3:60:41:AB:CD:EF", "CASIO GW-BX5600")
     private val second = Watch("E1:22:33:44:55:66", "CASIO GW-BX5600")
+
+    @Test
+    fun `a missing ack preserves the confirmed sync and stays with its watch across restarts`() {
+        val confirmed = SyncRecord(1000, Trigger.CONNECT, ClockSource.PHONE, 0, 0, "Asia/Shanghai")
+        val sent = UnconfirmedSync(2000, Trigger.TIME_BUTTON)
+        val saved = Saved(listOf(SavedWatch(first, lastSync = confirmed, unconfirmedSync = sent), SavedWatch(second)), first.address)
+        val prefs = mutablePreferencesOf()
+        encode(saved, prefs)
+        assertEquals(saved, decode(prefs))
+        assertEquals(
+            "${first.name}\nTime sent, unconfirmed: 1970-01-01T00:00:02Z trigger=TIME_BUTTON",
+            decode(prefs).current?.diagnosticReport(),
+        )
+        encode(saved.with(first.address) { it.copy(unconfirmedSync = null) }, prefs)
+        assertEquals(null, decode(prefs).current?.unconfirmedSync)
+    }
 
     @Test
     fun `a watch paired before several watches were possible is kept with everything known about it`() {
@@ -94,6 +112,24 @@ class WatchStoreTest {
         assertEquals(6482, stored[intPreferencesKey("${second.address}/steps")])
         assertEquals(null, stored[intPreferencesKey("${first.address}/steps")])
         assertEquals(listOf(null, 6482), read.watches.map { it.steps })
+    }
+
+    @Test
+    fun `a failed first sync survives restart and a later successful sync`() {
+        val failure = "Last failed sync: 2026-12-08T10:45:00Z trigger=AUTO_SYNC\n+5123ms write callback timeout"
+        val saved = Saved(listOf(SavedWatch(first, lastFailedSync = failure), SavedWatch(second)))
+        val prefs = mutablePreferencesOf()
+        encode(saved, prefs)
+        val restored = decode(prefs)
+        assertEquals("${first.name}\n$failure", restored.watch(first.address)?.diagnosticReport())
+        assertEquals(null, restored.watch(second.address)?.diagnosticReport())
+
+        val success = "timing trigger=CONNECT"
+        encode(restored.with(first.address) { it.copy(syncData = listOf(success)) }, prefs)
+        assertEquals(
+            "${first.name}\n$failure\nLast successful sync:\n$success",
+            decode(prefs).watch(first.address)?.diagnosticReport(),
+        )
     }
 
     @Test

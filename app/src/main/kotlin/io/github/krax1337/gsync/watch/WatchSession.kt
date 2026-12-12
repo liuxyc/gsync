@@ -19,6 +19,7 @@ import io.github.krax1337.gsync.protocol.WatchSettings
 import io.github.krax1337.gsync.protocol.frameOf
 import io.github.krax1337.gsync.protocol.timeFrame
 import kotlinx.coroutines.delay
+import java.io.IOException
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -44,16 +45,19 @@ interface WatchLink {
     suspend fun requestRecord(request: ByteArray): ByteArray
 }
 
+/** Bluetooth accepted the write but its callback never arrived. */
+internal class MissingWriteAck(message: String) : IOException(message)
+
 /** How the write that set the time went. The durations are for diagnostics. */
 class TimeWrite(
-    /** The instant (epoch ms) the watch was set to. */
+    /** The time sent to the watch, in epoch milliseconds. */
     val setToMs: Long,
     /** How long before that instant the frame was handed to the radio. */
     val leadMs: Long,
     /** How long the link sat idle between the last table write and this one. */
     val idleMs: Long,
-    /** How long the watch took to acknowledge the write. */
-    val ackMs: Long,
+    /** Time to acknowledgment, or null for an unconfirmed one-shot time write. */
+    val ackMs: Long?,
     /** No attempt met its whole second, so the exact instant was sent instead. */
     val late: Boolean,
     /** How long the watch took to acknowledge each write before this one, in order. */
@@ -98,6 +102,9 @@ class WatchSession(private val link: WatchLink, private val profile: WatchProfil
      * or not the firmware honours the sub-second byte.
      */
     suspend fun syncTime(zoneId: ZoneId, nowMs: () -> Long): TimeSync =
+        syncTime(zoneId, Trigger.CONNECT, nowMs)
+
+    internal suspend fun syncTime(zoneId: ZoneId, trigger: Trigger, nowMs: () -> Long): TimeSync =
         when (profile.timeProtocol) {
             TimeProtocol.CLOCK_BLOCKS -> {
                 val home = HomeLocation.of(zoneId, Instant.ofEpochMilli(nowMs()))
@@ -108,7 +115,7 @@ class WatchSession(private val link: WatchLink, private val profile: WatchProfil
                 val cities = link.requestBlock(ClockBlocks.CITY_REQUEST, ClockBlocks.CITY_SIZE)
                 writeBlock(ClockBlocks.cityWriteBack(cities))
                 val read = listOf("slots" to slots, "zones" to zones, "cities" to cities)
-                TimeSync(writeTimeOnSecond(zoneId, nowMs), read, ClockBlocks.cityNames(cities))
+                TimeSync(writeTimeOnSecond(zoneId, trigger, nowMs), read, ClockBlocks.cityNames(cities))
             }
             TimeProtocol.REGISTERS -> {
                 val read = ClockRegisters.requests(profile).map { (label, request) ->
@@ -116,7 +123,7 @@ class WatchSession(private val link: WatchLink, private val profile: WatchProfil
                     write(register)
                     label to register
                 }
-                TimeSync(writeTimeOnSecond(zoneId, nowMs), read, ClockRegisters.cityNames(read.map { it.second }))
+                TimeSync(writeTimeOnSecond(zoneId, trigger, nowMs), read, ClockRegisters.cityNames(read.map { it.second }))
             }
         }
 
@@ -186,23 +193,39 @@ class WatchSession(private val link: WatchLink, private val profile: WatchProfil
     private fun lacks(feature: String): Nothing = throw ProtocolException("The ${profile.model} has no $feature this app can set")
 
     /** Writes the time so that it lands on a whole second. */
-    private suspend fun writeTimeOnSecond(zoneId: ZoneId, nowMs: () -> Long): TimeWrite {
+    private suspend fun writeTimeOnSecond(zoneId: ZoneId, trigger: Trigger, nowMs: () -> Long): TimeWrite {
         val lead = transmitLeadMs()
         val idleSince = monotonicMs()
         repeat(BOUNDARY_ATTEMPTS) {
             val target = (nowMs() + lead) / 1000 * 1000 + 1000
             val sendAt = target - lead
             delay(sendAt - nowMs())
-            if (nowMs() - sendAt <= LATE_TOLERANCE_MS) return writeTime(target, zoneId, lead, idleSince, late = false)
+            if (nowMs() - sendAt <= LATE_TOLERANCE_MS) return writeTime(target, zoneId, trigger, lead, idleSince, late = false)
         }
         // Timers keep firing late (device busy or dozing): send the exact instant instead.
-        return writeTime(nowMs() + lead, zoneId, lead, idleSince, late = true)
+        return writeTime(nowMs() + lead, zoneId, trigger, lead, idleSince, late = true)
     }
 
-    private suspend fun writeTime(epochMs: Long, zoneId: ZoneId, leadMs: Long, idleSinceMs: Long, late: Boolean): TimeWrite {
+    private suspend fun writeTime(
+        epochMs: Long,
+        zoneId: ZoneId,
+        trigger: Trigger,
+        leadMs: Long,
+        idleSinceMs: Long,
+        late: Boolean,
+    ): TimeWrite {
+        val frame = timeFrame(LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMs), zoneId))
         val sent = monotonicMs()
-        link.write(timeFrame(LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMs), zoneId)))
-        return TimeWrite(epochMs, leadMs, sent - idleSinceMs, monotonicMs() - sent, late, writeRoundTripsMs.toList())
+        val ackMs = try {
+            link.write(frame)
+            monotonicMs() - sent
+        } catch (e: MissingWriteAck) {
+            // The GW-B5600 can apply the time before this one-shot connection goes silent.
+            // Do not retry or claim an acknowledgment that never arrived.
+            if (profile.model != "GW-B5600" || (trigger != Trigger.TIME_BUTTON && trigger != Trigger.AUTO_SYNC)) throw e
+            null
+        }
+        return TimeWrite(epochMs, leadMs, sent - idleSinceMs, ackMs, late, writeRoundTripsMs.toList())
     }
 
     private suspend fun write(frame: ByteArray) = timed { link.write(frame) }

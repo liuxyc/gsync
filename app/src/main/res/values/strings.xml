@@ -4,6 +4,7 @@
     <string name="channel_sync">Watch sync</string>
     <string name="status_waiting">Listening for the watch</string>
     <string name="status_last_sync">Last sync %1$s</string>
+    <string name="status_unconfirmed">Time sent %1$s · Unconfirmed</string>
     <string name="status_syncing">Syncing</string>
     <string name="status_connected">Connected</string>
     <string name="status_bluetooth_off">Bluetooth is off</string>
