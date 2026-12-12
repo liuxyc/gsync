@@ -78,7 +78,6 @@ import io.github.krax1337.gsync.protocol.WatchProfile
 import io.github.krax1337.gsync.watch.ClockSource
 import io.github.krax1337.gsync.watch.LinkState
 import io.github.krax1337.gsync.watch.SyncRecord
-import io.github.krax1337.gsync.watch.UnconfirmedSync
 import io.github.krax1337.gsync.watch.Watch
 import io.github.krax1337.gsync.watch.WatchActions
 import io.github.krax1337.gsync.watch.WatchState
@@ -139,7 +138,7 @@ internal fun WatchScreen(
             classicDigits = classicDigits,
         )
         Gap()
-        LastSync(state.lastSync, state.unconfirmedSync, state.clock.offsetMs, use24Hour)
+        LastSync(sync = state.lastSync, offsetMs = state.clock.offsetMs, use24Hour = use24Hour)
         RevealNotNull(value = state.homeCity) {
             CityCard(home = it, world = state.worldCities, onOpenGuide = openGuide)
         }
@@ -397,23 +396,12 @@ private fun PermissionBanner(onRequestPermissions: () -> Unit) {
 }
 
 @Composable
-private fun LastSync(sync: SyncRecord?, unconfirmed: UnconfirmedSync?, offsetMs: Long, use24Hour: Boolean) {
+private fun LastSync(sync: SyncRecord?, offsetMs: Long, use24Hour: Boolean) {
     Panel {
         // A first sync, or a sync with one line more or less, resizes the card instead of jumping.
         Column(modifier = Modifier.animateContentSize(tween(MOTION_MS)).padding(16.dp)) {
             val muted = MaterialTheme.colorScheme.onSurfaceVariant
-            val formatter = if (use24Hour) SYNC_TIME_24 else SYNC_TIME_12
-            if (unconfirmed != null) {
-                val sentAt = formatter.format(Instant.ofEpochMilli(unconfirmed.atMs).atZone(ZoneId.systemDefault()))
-                Text("Time sent · $sentAt", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "${triggerLabel(unconfirmed.trigger)} · Watch confirmation unavailable",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = muted,
-                )
-                if (sync != null) Gap()
-            }
-            if (sync == null && unconfirmed == null) {
+            if (sync == null) {
                 Text(text = "Not synced yet", style = MaterialTheme.typography.titleMedium)
                 Text(
                     text = "The watch gets the time at its next connection.",
@@ -421,15 +409,16 @@ private fun LastSync(sync: SyncRecord?, unconfirmed: UnconfirmedSync?, offsetMs:
                     color = muted,
                     modifier = Modifier.padding(top = 4.dp),
                 )
-            } else if (sync != null) {
+            } else {
                 val setAt = remember(sync.atMs, use24Hour) {
+                    val formatter = if (use24Hour) SYNC_TIME_24 else SYNC_TIME_12
                     formatter.format(Instant.ofEpochMilli(sync.atMs).atZone(ZoneId.systemDefault()))
                 }
-                val label = if (unconfirmed == null) "Last sync" else "Last confirmed sync"
-                Text(text = "$label · $setAt", style = MaterialTheme.typography.labelLarge, color = muted)
+                Text(text = "Last sync · $setAt", style = MaterialTheme.typography.labelLarge, color = muted)
                 SyncAge(atMs = sync.atMs, offsetMs = offsetMs)
                 Text(
-                    text = "${sourceLabel(sync)} · ${triggerLabel(sync.trigger)} · ${sync.zone}",
+                    text = listOfNotNull(sourceLabel(sync), triggerLabel(sync.trigger), sync.zone.takeIf { it.isNotBlank() })
+                        .joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium,
                     color = muted,
                     modifier = Modifier.padding(top = 4.dp),
@@ -607,10 +596,11 @@ private fun relativeTime(elapsedMinutes: Long): String =
         else -> "${elapsedMinutes / (24 * 60)} days ago"
     }
 
-private fun sourceLabel(sync: SyncRecord): String =
+private fun sourceLabel(sync: SyncRecord): String? =
     when (sync.source) {
         ClockSource.NTP -> "Network time ±${sync.ntpRoundTripMs / 2} ms"
         ClockSource.PHONE -> "Phone clock"
+        null -> null
     }
 
 private fun triggerLabel(trigger: Trigger): String =

@@ -71,10 +71,8 @@ class SyncService : Service() {
             LinkState.BLUETOOTH_OFF -> getString(R.string.status_bluetooth_off)
             LinkState.CONNECTING, LinkState.SYNCING -> getString(R.string.status_syncing)
             LinkState.CONNECTED -> getString(R.string.status_connected)
-            LinkState.WAITING -> state.unconfirmedSync
-                ?.let { getString(R.string.status_unconfirmed, DateFormat.getTimeFormat(this).format(Date(it.atMs))) }
-                ?: state.lastSync
-                    ?.let { getString(R.string.status_last_sync, DateFormat.getTimeFormat(this).format(Date(it.atMs))) }
+            LinkState.WAITING -> state.lastSync
+                ?.let { getString(R.string.status_last_sync, DateFormat.getTimeFormat(this).format(Date(it.atMs))) }
                 ?: getString(R.string.status_waiting)
         }
         return Notification.Builder(this, CHANNEL)

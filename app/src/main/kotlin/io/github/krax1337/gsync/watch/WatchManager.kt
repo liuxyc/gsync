@@ -406,7 +406,7 @@ class WatchManager(private val context: Context) : WatchActions {
         } catch (e: Exception) {
             val report = trace.failure(e)
             try {
-                update(peer) { it.copy(lastFailedSync = report, unconfirmedSync = null) }
+                update(peer) { it.copy(lastFailedSync = report) }
             } catch (storageError: IOException) {
                 e.addSuppressed(storageError)
             }
@@ -430,10 +430,6 @@ class WatchManager(private val context: Context) : WatchActions {
             "time outcome=${time.outcome} target=${Instant.ofEpochMilli(time.setToMs)} lead_ms=${time.leadMs} " +
                 "idle_ms=${time.idleMs} ack_ms=${time.ackMs ?: "-"} late=${time.late} writes_ms=${time.roundTripsMs.joinToString(",")}",
         )
-        if (time.outcome == TimeWriteOutcome.UNCONFIRMED) {
-            update(peer) { it.copy(unconfirmedSync = UnconfirmedSync(time.setToMs - adjust, trigger)) }
-            return time.outcome
-        }
         val reading = clock.now()
         val record = SyncRecord(
             atMs = sync.time.setToMs - adjust,
@@ -443,6 +439,10 @@ class WatchManager(private val context: Context) : WatchActions {
             phoneClockErrorMs = if (reading.sample != null) System.currentTimeMillis() - reading.epochMs else 0,
             zone = zone.id,
         )
+        if (time.outcome == TimeWriteOutcome.UNCONFIRMED) {
+            update(peer) { it.copy(unconfirmedSync = record) }
+            return time.outcome
+        }
         // Milliseconds throughout. A GW-BX5600 that is set exactly acknowledges the time write
         // about 1080 ms after it was sent, whatever "idle" was: an "ack" well above that is a
         // write that reached the watch late.
@@ -599,8 +599,7 @@ private fun toState(saved: Saved, live: Live, update: AppUpdate): WatchState {
         batteryPercent = current?.batteryPercent,
         temperatureC = current?.temperatureC,
         steps = current?.steps,
-        lastSync = current?.lastSync,
-        unconfirmedSync = current?.unconfirmedSync,
+        lastSync = current?.latestSync,
         lastError = live.error?.takeIf { it.address == null || it.address == address }?.message,
         alarms = current?.alarms,
         timerSeconds = current?.timerSeconds,

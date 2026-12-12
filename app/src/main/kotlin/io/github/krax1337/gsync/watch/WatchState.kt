@@ -40,14 +40,12 @@ enum class FaceChoice {
     SEGMENTS,
 }
 
-/** A submitted time write with no acknowledgment. Keep the last confirmed sync separately. */
-data class UnconfirmedSync(val atMs: Long, val trigger: Trigger)
-
 data class SyncRecord(
-    /** Instant the watch was set to, epoch ms. */
+    /** Reference time sent to the watch before fine adjustment, epoch ms. */
     val atMs: Long,
     val trigger: Trigger,
-    val source: ClockSource,
+    /** Older records may contain only the time and trigger. */
+    val source: ClockSource?,
     /** Round trip of the NTP exchange the time came from; 0 for [ClockSource.PHONE]. */
     val ntpRoundTripMs: Int,
     /** Difference between network time and the phone clock at sync time; 0 for [ClockSource.PHONE]. */
@@ -79,7 +77,6 @@ data class WatchState(
     /** Steps the watch counted today, as read at the last sync. Null if it counts none or none were read. */
     val steps: Int? = null,
     val lastSync: SyncRecord? = null,
-    val unconfirmedSync: UnconfirmedSync? = null,
     val lastError: String? = null,
     val alarms: AlarmSet? = null,
     /** Start value of the watch's countdown timer, in seconds (1 s to 24 h). */
