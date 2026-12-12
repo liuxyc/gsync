@@ -17,8 +17,8 @@ android {
         applicationId = "io.github.krax1337.gsync"
         minSdk = 33
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.3.2"
+        versionCode = 15
+        versionName = "0.3.3-rc.2"
     }
 
     buildTypes {

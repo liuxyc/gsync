@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, build/0.3.3-rc.2]
   pull_request:
 
 permissions: {}
@@ -28,3 +28,21 @@ jobs:
       - run: mise run test
       # The release variant too: it is the one that goes through R8.
       - run: mise run apk
+        if: github.ref != 'refs/heads/build/0.3.3-rc.2'
+      - name: Prepare the original-ID build for offline signing
+        if: github.repository == 'liuxyc/gsync' && github.ref == 'refs/heads/build/0.3.3-rc.2'
+        run: |
+          mise exec -- ./gradlew -Punsigned :app:assembleRelease
+          mkdir -p signing-input
+          cp app/build/outputs/apk/release/app-release-unsigned.apk signing-input/
+          sdk_root="$(mise exec -- sh -c 'printf %s "$ANDROID_HOME"')"
+          cp "$sdk_root/build-tools/36.0.0/lib/apksigner.jar" signing-input/
+          cp "$sdk_root/build-tools/36.0.0/NOTICE.txt" signing-input/
+      - name: Transfer offline signing inputs
+        if: github.repository == 'liuxyc/gsync' && github.ref == 'refs/heads/build/0.3.3-rc.2'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gsync-original-id-signing-input
+          path: signing-input/
+          retention-days: 7
+          if-no-files-found: error
