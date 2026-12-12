@@ -1,7 +1,7 @@
 package io.github.krax1337.gsync
 
 import io.github.krax1337.gsync.protocol.Trigger
-import io.github.krax1337.gsync.watch.SyncTrace
+import io.github.krax1337.gsync.diagnostics.SyncTrace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test

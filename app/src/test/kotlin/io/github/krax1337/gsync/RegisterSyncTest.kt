@@ -8,9 +8,14 @@ import io.github.krax1337.gsync.protocol.frameOf
 import io.github.krax1337.gsync.protocol.timeFrame
 import io.github.krax1337.gsync.protocol.toHex
 import io.github.krax1337.gsync.protocol.u
-import io.github.krax1337.gsync.watch.MissingWriteAck
+import io.github.krax1337.gsync.watch.TimeWriteOutcome
+import io.github.krax1337.gsync.watch.UnacknowledgedWriteException
 import io.github.krax1337.gsync.watch.WatchLink
 import io.github.krax1337.gsync.watch.WatchSession
+import java.io.IOException
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
@@ -19,10 +24,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
-import java.io.IOException
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.ZoneId
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RegisterSyncTest {
@@ -83,14 +84,23 @@ class RegisterSyncTest {
     private fun FakeWatch.echoed(vararg registers: String) = registers.flatMap { listOf("read $it", "write ${answers.getValue(it)}") }
 
     @Test
-    fun `a missing final ack on GW-B5600 one-shot connections is unconfirmed and never retried`() = runTest {
+    fun `an optional acknowledgment still counts when received`() = runTest {
+        val watch = FakeWatch(this, roundTripMs = 40)
+        val sync = session(watch, "CASIO GW-B5600").syncTime(zone, Trigger.AUTO_SYNC) { start + currentTime }
+        assertEquals(TimeWriteOutcome.ACKNOWLEDGED, sync.time.outcome)
+        assertEquals(40L, sync.time.ackMs)
+    }
+
+    @Test
+    fun `an optional acknowledgment leaves a single unconfirmed time write`() = runTest {
         for (trigger in listOf(Trigger.TIME_BUTTON, Trigger.AUTO_SYNC)) {
             val watch = FakeWatch(this, roundTripMs = 40)
-            watch.onWrite = { if (it.u(0) == Feature.TIME) throw MissingWriteAck("timeout") }
+            watch.onWrite = { if (it.u(0) == Feature.TIME) throw UnacknowledgedWriteException("timeout") }
             val reference = Instant.parse("2026-12-12T02:03:09.250Z").toEpochMilli() - currentTime
             val sync = session(watch, "CASIO GW-B5600").syncTime(ZoneId.of("Asia/Shanghai"), trigger) {
                 reference + currentTime + 5000
             }
+            assertEquals(TimeWriteOutcome.UNCONFIRMED, sync.time.outcome)
             assertEquals(null, sync.time.ackMs)
             assertEquals(15, sync.time.roundTripsMs.size)
             assertEquals(31, watch.log.size)
@@ -117,10 +127,11 @@ class RegisterSyncTest {
             Triple("GW-B5600", Trigger.CONNECT, Feature.TIME),
             Triple("GW-B5600", Trigger.FIND_PHONE, Feature.TIME),
             Triple("GMW-B5000", Trigger.AUTO_SYNC, Feature.TIME),
+            Triple("GW-B5600#", Trigger.TIME_BUTTON, Feature.TIME),
         )
         for ((model, trigger, opcode) in cases) {
             val watch = FakeWatch(this, roundTripMs = 40)
-            val failure = MissingWriteAck("timeout")
+            val failure = UnacknowledgedWriteException("timeout")
             watch.onWrite = { if (it.u(0) == opcode) throw failure }
             val result = runCatching {
                 session(watch, "CASIO $model").syncTime(zone, trigger) { start + currentTime }

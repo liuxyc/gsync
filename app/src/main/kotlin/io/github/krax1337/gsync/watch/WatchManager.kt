@@ -1,7 +1,6 @@
 package io.github.krax1337.gsync.watch
 
 import android.annotation.SuppressLint
-import android.app.ActivityManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -19,6 +18,9 @@ import android.os.Process
 import android.os.SystemClock
 import io.github.krax1337.gsync.ble.GattLink
 import io.github.krax1337.gsync.ble.LinkLostException
+import io.github.krax1337.gsync.diagnostics.ConnectionHistory
+import io.github.krax1337.gsync.diagnostics.SyncTrace
+import io.github.krax1337.gsync.diagnostics.deviceReport
 import io.github.krax1337.gsync.protocol.AlarmSet
 import io.github.krax1337.gsync.protocol.AutoSync
 import io.github.krax1337.gsync.protocol.ProtocolException
@@ -73,7 +75,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @OptIn(ExperimentalCoroutinesApi::class)
 class WatchManager(private val context: Context) : WatchActions {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    internal val journal = SyncJournal(context.noBackupFilesDir.resolve("sync-history"), SystemClock::elapsedRealtime)
+    internal val connectionHistory = ConnectionHistory(context.noBackupFilesDir.resolve("sync-history"), SystemClock::elapsedRealtime)
     private val store = WatchStore(context)
     private val clock = NetworkClock(SystemClock::elapsedRealtime, System::currentTimeMillis)
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
@@ -107,11 +109,11 @@ class WatchManager(private val context: Context) : WatchActions {
             )
 
     init {
-        journal.listener("process start pid=${Process.myPid()} android=${Build.VERSION.SDK_INT} model=${Build.MODEL}")
+        connectionHistory.listener("process start pid=${Process.myPid()} android=${Build.VERSION.SDK_INT} model=${Build.MODEL}")
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 bluetoothOn.value = adapter?.isEnabled == true
-                journal.listener("bluetooth enabled=${bluetoothOn.value}")
+                connectionHistory.listener("bluetooth enabled=${bluetoothOn.value}")
             }
         }
         context.registerReceiver(receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), Context.RECEIVER_NOT_EXPORTED)
@@ -123,20 +125,8 @@ class WatchManager(private val context: Context) : WatchActions {
             "power_save=${power.isPowerSaveMode} battery_exempt=${power.isIgnoringBatteryOptimizations(context.packageName)}"
     }
 
-    override suspend fun diagnosticHistory(): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        val exits = runCatching {
-            context.getSystemService(ActivityManager::class.java)
-                .getHistoricalProcessExitReasons(context.packageName, 0, 4).joinToString("\n") {
-                    "process exit ${Instant.ofEpochMilli(it.timestamp)} pid=${it.pid} reason=${it.reason} status=${it.status}"
-                }
-        }.getOrElse { "Process exit history unavailable" }
-        listOf(
-            "G-Sync $version pid=${Process.myPid()} sdk=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER} ${Build.MODEL}",
-            "Report ${java.time.OffsetDateTime.now()} bt=${bluetoothOn.value} ${powerState()}",
-            exits, journal.snapshot(),
-        ).filter { it.isNotBlank() }.joinToString("\n")
-    }
+    override suspend fun diagnosticHistory(): String =
+        deviceReport(context, bluetoothOn.value, powerState()) + "\n" + connectionHistory.snapshot()
 
     fun setUiVisible(visible: Boolean) {
         uiVisible.value = visible
@@ -276,7 +266,7 @@ class WatchManager(private val context: Context) : WatchActions {
                 link.value = Link(address, LinkState.CONNECTING)
                 val watch = store.saved.first().watch(address)
                 val schedule = watch?.autoSync
-                val record = journal.begin("watch=${watch?.watch?.name} advertisement rssi=${advertisement.rssi} " +
+                val record = connectionHistory.begin("watch=${watch?.watch?.name} advertisement rssi=${advertisement.rssi} " +
                     "age_ms=${(SystemClock.elapsedRealtimeNanos() - advertisement.timestampNanos) / 1_000_000} " +
                     "scheduled=${schedule?.enabled} minute=${schedule?.minute} ${powerState()}")
                 try {
@@ -292,7 +282,7 @@ class WatchManager(private val context: Context) : WatchActions {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (address == null) journal.listener("scan exception: ${e.message}")
+                if (address == null) connectionHistory.listener("scan exception: ${e.message}")
                 error.value = Problem(address, e.message)
             }
         }
@@ -314,7 +304,7 @@ class WatchManager(private val context: Context) : WatchActions {
         // Android silently ignores an app that starts more than five scans in 30 seconds.
         delay(lastScanStartMs + SCAN_SPACING_MS - SystemClock.elapsedRealtime())
         val scanner = adapter.bluetoothLeScanner ?: run {
-            journal.listener("scanner unavailable")
+            connectionHistory.listener("scanner unavailable")
             awaitCancellation()
         }
         val found = CompletableDeferred<ScanResult>()
@@ -324,12 +314,12 @@ class WatchManager(private val context: Context) : WatchActions {
             }
 
             override fun onScanFailed(errorCode: Int) {
-                journal.listener("scan error=$errorCode")
+                connectionHistory.listener("scan error=$errorCode")
                 found.completeExceptionally(IOException("Bluetooth scan failed ($errorCode)"))
             }
         }
         lastScanStartMs = SystemClock.elapsedRealtime()
-        journal.listener("scan start mode=$mode filters=${addresses.size} ${powerState()}")
+        connectionHistory.listener("scan start mode=$mode filters=${addresses.size} ${powerState()}")
         scanner.startScan(
             addresses.map { ScanFilter.Builder().setDeviceAddress(it).build() },
             ScanSettings.Builder().setScanMode(mode).build(),
@@ -339,7 +329,7 @@ class WatchManager(private val context: Context) : WatchActions {
             return found.await()
         } finally {
             runCatching { scanner.stopScan(callback) }
-            journal.listener("scan stop matched=${found.isCompleted && !found.isCancelled}")
+            connectionHistory.listener("scan stop matched=${found.isCompleted && !found.isCancelled}")
         }
     }
 
@@ -370,7 +360,7 @@ class WatchManager(private val context: Context) : WatchActions {
                     pushPending(peer)
                     record("await clock sample")
                     withTimeoutOrNull(NTP_WAIT_MS) { ntp.await() }
-                    if (syncTime(peer, reason)) reason else null
+                    if (syncTime(peer, reason) == TimeWriteOutcome.UNCONFIRMED) null else reason
                 } ?: return // No more GATT operations after an unconfirmed time write.
                 try {
                     pull(peer)
@@ -426,7 +416,7 @@ class WatchManager(private val context: Context) : WatchActions {
         }
     }
 
-    private suspend fun syncTime(peer: Connected, trigger: Trigger): Boolean {
+    private suspend fun syncTime(peer: Connected, trigger: Trigger): TimeWriteOutcome {
         val adjust = store.saved.first().watch(peer.address)?.fineAdjustMs ?: 0
         val zone = ZoneId.systemDefault()
         val before = clock.now()
@@ -436,14 +426,13 @@ class WatchManager(private val context: Context) : WatchActions {
         )
         val sync = peer.session.syncTime(zone, trigger) { clock.now().epochMs + adjust }
         val time = sync.time
-        val outcome = if (time.ackMs == null) "unconfirmed" else "acknowledged"
         peer.gatt.record(
-            "time outcome=$outcome target=${Instant.ofEpochMilli(time.setToMs)} lead_ms=${time.leadMs} " +
+            "time outcome=${time.outcome} target=${Instant.ofEpochMilli(time.setToMs)} lead_ms=${time.leadMs} " +
                 "idle_ms=${time.idleMs} ack_ms=${time.ackMs ?: "-"} late=${time.late} writes_ms=${time.roundTripsMs.joinToString(",")}",
         )
-        if (time.ackMs == null) {
+        if (time.outcome == TimeWriteOutcome.UNCONFIRMED) {
             update(peer) { it.copy(unconfirmedSync = UnconfirmedSync(time.setToMs - adjust, trigger)) }
-            return false
+            return time.outcome
         }
         val reading = clock.now()
         val record = SyncRecord(
@@ -471,7 +460,7 @@ class WatchManager(private val context: Context) : WatchActions {
                 syncData = listOf(timing) + sync.read.map { (label, bytes) -> "$label ${bytes.toHex()}" },
             )
         }
-        return true
+        return time.outcome
     }
 
     /**

@@ -1,4 +1,4 @@
-package io.github.krax1337.gsync.watch
+package io.github.krax1337.gsync.diagnostics
 
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -10,7 +10,7 @@ import java.time.OffsetDateTime
 import java.util.concurrent.Executors
 
 /** Append as the exchange happens. One writer keeps Bluetooth callbacks free of file I/O. */
-internal class SyncJournal(private val directory: File, private val elapsed: () -> Long) {
+internal class ConnectionHistory(private val directory: File, private val elapsed: () -> Long) {
     private val executor = Executors.newSingleThreadExecutor()
     private val dispatcher = executor.asCoroutineDispatcher()
     private var storageError: String? = null

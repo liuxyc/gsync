@@ -1,8 +1,8 @@
 package io.github.krax1337.gsync
 
-import io.github.krax1337.gsync.ble.frameSummary
+import io.github.krax1337.gsync.diagnostics.frameSummary
 import io.github.krax1337.gsync.protocol.hexToFrame
-import io.github.krax1337.gsync.watch.SyncJournal
+import io.github.krax1337.gsync.diagnostics.ConnectionHistory
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -10,14 +10,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-class SyncJournalTest {
+class ConnectionHistoryTest {
     @get:Rule val temp = TemporaryFolder()
 
     @Test
     fun `unfinished automatic connection survives reopening and manual connections are separate`() = runTest {
         val dir = temp.newFolder()
         var now = 100L
-        val journal = SyncJournal(dir) { now }
+        val journal = ConnectionHistory(dir) { now }
         journal.listener("scan start")
         val first = journal.begin("first watch")
         first("trigger=AUTO_SYNC")
@@ -29,7 +29,7 @@ class SyncJournalTest {
         val report = journal.snapshot()
         assertTrue(report.contains("+0ms trigger=AUTO_SYNC\n+5000ms 0x09 pending\n+5000ms disconnected"))
         assertTrue(report.contains("scan start") && report.contains("trigger=CONNECT"))
-        assertEquals(report, SyncJournal(dir) { now }.snapshot())
+        assertEquals(report, ConnectionHistory(dir) { now }.snapshot())
         repeat(10) { journal.begin("more watches $it") }
         first("late callback on a pruned session")
         val retained = journal.snapshot()
@@ -48,7 +48,7 @@ class SyncJournalTest {
 
     @Test
     fun `a long connection keeps its header and the most recent events`() = runTest {
-        val journal = SyncJournal(temp.newFolder()) { 42L }
+        val journal = ConnectionHistory(temp.newFolder()) { 42L }
         val record = journal.begin("long session")
         repeat(100) { record("x".repeat(420)) }
         record("time outcome=unconfirmed")

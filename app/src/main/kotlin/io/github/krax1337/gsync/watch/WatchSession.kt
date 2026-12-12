@@ -18,11 +18,11 @@ import io.github.krax1337.gsync.protocol.WatchProfile
 import io.github.krax1337.gsync.protocol.WatchSettings
 import io.github.krax1337.gsync.protocol.frameOf
 import io.github.krax1337.gsync.protocol.timeFrame
-import kotlinx.coroutines.delay
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 
 /** One connected watch. Operations are strictly sequential: one in flight at a time. */
 interface WatchLink {
@@ -46,9 +46,11 @@ interface WatchLink {
 }
 
 /** Bluetooth accepted the write but its callback never arrived. */
-internal class MissingWriteAck(message: String) : IOException(message)
+internal class UnacknowledgedWriteException(message: String) : IOException(message)
 
-/** How the write that set the time went. The durations are for diagnostics. */
+enum class TimeWriteOutcome { ACKNOWLEDGED, UNCONFIRMED }
+
+/** The final time write and the measurements for its diagnostic report. */
 class TimeWrite(
     /** The time sent to the watch, in epoch milliseconds. */
     val setToMs: Long,
@@ -62,7 +64,9 @@ class TimeWrite(
     val late: Boolean,
     /** How long the watch took to acknowledge each write before this one, in order. */
     val roundTripsMs: List<Long>,
-)
+) {
+    val outcome = if (ackMs == null) TimeWriteOutcome.UNCONFIRMED else TimeWriteOutcome.ACKNOWLEDGED
+}
 
 /** What a time sync did. */
 class TimeSync(
@@ -219,10 +223,8 @@ class WatchSession(private val link: WatchLink, private val profile: WatchProfil
         val ackMs = try {
             link.write(frame)
             monotonicMs() - sent
-        } catch (e: MissingWriteAck) {
-            // The GW-B5600 can apply the time before this one-shot connection goes silent.
-            // Do not retry or claim an acknowledgment that never arrived.
-            if (profile.model != "GW-B5600" || (trigger != Trigger.TIME_BUTTON && trigger != Trigger.AUTO_SYNC)) throw e
+        } catch (e: UnacknowledgedWriteException) {
+            if (trigger !in profile.optionalTimeAckTriggers) throw e
             null
         }
         return TimeWrite(epochMs, leadMs, sent - idleSinceMs, ackMs, late, writeRoundTripsMs.toList())
