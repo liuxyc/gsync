@@ -18,6 +18,7 @@ import io.github.krax1337.gsync.protocol.hexToFrame
 import io.github.krax1337.gsync.protocol.toHex
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.time.Instant
 
 /** What is kept for one paired watch: its last known state and the edits not yet written to it. */
 data class SavedWatch(
@@ -26,6 +27,7 @@ data class SavedWatch(
     val temperatureC: Int? = null,
     /** Steps counted today, as read at the last sync. Null on a watch without a step counter. */
     val steps: Int? = null,
+    /** Last acknowledged sync, retained alongside its diagnostic frames. */
     val lastSync: SyncRecord? = null,
     val alarms: AlarmSet? = null,
     val alarmsPending: Boolean = false,
@@ -42,7 +44,28 @@ data class SavedWatch(
     val worldCities: List<String> = emptyList(),
     /** What the watch sent at the last sync, one labelled hex line each, for bug reports. */
     val syncData: List<String> = emptyList(),
-)
+    val lastFailedSync: String? = null,
+    val unconfirmedSync: SyncRecord? = null,
+) {
+    /** A profile can accept a missing final callback. The next acknowledged sync clears this override. */
+    val latestSync: SyncRecord? get() = unconfirmedSync ?: lastSync
+}
+
+internal fun SavedWatch.diagnosticReport(): String? {
+    if (unconfirmedSync == null && lastFailedSync == null && syncData.isEmpty()) return null
+    return buildList {
+        add(watch.name)
+        unconfirmedSync?.let {
+            add("Time write: ${Instant.ofEpochMilli(it.atMs)} trigger=${it.trigger} outcome=UNCONFIRMED")
+        }
+        lastFailedSync?.let { add(it) }
+        if (syncData.isNotEmpty()) {
+            add("Last acknowledged sync:")
+            lastSync?.let { add("acknowledged at=${Instant.ofEpochMilli(it.atMs)} trigger=${it.trigger}") }
+            addAll(syncData)
+        }
+    }.joinToString("\n")
+}
 
 /** What survives a process restart. */
 data class Saved(
@@ -108,6 +131,19 @@ private fun decodeWatch(prefs: Preferences, address: String, prefix: String): Sa
     fun long(field: String) = prefs[longPreferencesKey(prefix + field)]
     fun flag(field: String) = prefs[booleanPreferencesKey(prefix + field)] ?: false
 
+    fun syncRecord(key: String): SyncRecord? {
+        val at = long("${key}_at") ?: return null
+        val trigger = string("${key}_trigger") ?: if (key == "sync") Trigger.CONNECT.name else return null
+        return SyncRecord(
+            atMs = at,
+            trigger = Trigger.entries.firstOrNull { it.name == trigger } ?: return null,
+            source = string("${key}_source")?.let { ClockSource.valueOf(it) },
+            ntpRoundTripMs = int("${key}_round_trip") ?: 0,
+            phoneClockErrorMs = long("${key}_phone_error") ?: 0,
+            zone = string("${key}_zone").orEmpty(),
+        )
+    }
+
     val alarmFirst = string("alarm_first")
     val alarmRest = string("alarm_rest")
     return SavedWatch(
@@ -115,16 +151,8 @@ private fun decodeWatch(prefs: Preferences, address: String, prefix: String): Sa
         batteryPercent = int("battery"),
         temperatureC = int("temperature"),
         steps = int("steps"),
-        lastSync = long("sync_at")?.let {
-            SyncRecord(
-                atMs = it,
-                trigger = Trigger.valueOf(string("sync_trigger") ?: Trigger.CONNECT.name),
-                source = ClockSource.valueOf(string("sync_source") ?: ClockSource.PHONE.name),
-                ntpRoundTripMs = int("sync_round_trip") ?: 0,
-                phoneClockErrorMs = long("sync_phone_error") ?: 0,
-                zone = string("sync_zone").orEmpty(),
-            )
-        },
+        lastSync = syncRecord("sync"),
+        unconfirmedSync = syncRecord("unconfirmed"),
         alarms = if (alarmFirst != null && alarmRest != null) AlarmSet.decode(alarmFirst.hexToFrame(), alarmRest.hexToFrame()) else null,
         alarmsPending = flag("alarms_pending"),
         timerSeconds = int("timer"),
@@ -137,6 +165,7 @@ private fun decodeWatch(prefs: Preferences, address: String, prefix: String): Sa
         faceChoice = string("face")?.let { name -> FaceChoice.entries.firstOrNull { it.name == name } } ?: FaceChoice.AUTOMATIC,
         homeCity = string("home_city"),
         worldCities = string("world_cities")?.split('|').orEmpty(),
+        lastFailedSync = string("last_failed_sync"),
         syncData = string("sync_data")?.split('\n').orEmpty(),
     )
 }
@@ -147,18 +176,21 @@ private fun encodeWatch(saved: SavedWatch, prefs: MutablePreferences, prefix: St
     fun long(field: String, value: Long) = prefs.set(longPreferencesKey(prefix + field), value)
     fun flag(field: String, value: Boolean) = prefs.set(booleanPreferencesKey(prefix + field), value)
 
+    fun syncRecord(key: String, record: SyncRecord) {
+        long("${key}_at", record.atMs)
+        string("${key}_trigger", record.trigger.name)
+        record.source?.let { string("${key}_source", it.name) }
+        int("${key}_round_trip", record.ntpRoundTripMs)
+        long("${key}_phone_error", record.phoneClockErrorMs)
+        string("${key}_zone", record.zone)
+    }
+
     string("name", saved.watch.name)
     saved.batteryPercent?.let { int("battery", it) }
     saved.temperatureC?.let { int("temperature", it) }
     saved.steps?.let { int("steps", it) }
-    saved.lastSync?.let {
-        long("sync_at", it.atMs)
-        string("sync_trigger", it.trigger.name)
-        string("sync_source", it.source.name)
-        int("sync_round_trip", it.ntpRoundTripMs)
-        long("sync_phone_error", it.phoneClockErrorMs)
-        string("sync_zone", it.zone)
-    }
+    saved.lastSync?.let { syncRecord("sync", it) }
+    saved.unconfirmedSync?.let { syncRecord("unconfirmed", it) }
     saved.alarms?.let {
         string("alarm_first", it.firstFrame().toHex())
         string("alarm_rest", it.restFrame().toHex())
@@ -174,5 +206,6 @@ private fun encodeWatch(saved: SavedWatch, prefs: MutablePreferences, prefix: St
     if (saved.faceChoice != FaceChoice.AUTOMATIC) string("face", saved.faceChoice.name)
     saved.homeCity?.let { string("home_city", it) }
     if (saved.worldCities.isNotEmpty()) string("world_cities", saved.worldCities.joinToString("|"))
+    saved.lastFailedSync?.let { string("last_failed_sync", it) }
     if (saved.syncData.isNotEmpty()) string("sync_data", saved.syncData.joinToString("\n"))
 }

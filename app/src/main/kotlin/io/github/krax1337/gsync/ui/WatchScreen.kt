@@ -417,7 +417,8 @@ private fun LastSync(sync: SyncRecord?, offsetMs: Long, use24Hour: Boolean) {
                 Text(text = "Last sync · $setAt", style = MaterialTheme.typography.labelLarge, color = muted)
                 SyncAge(atMs = sync.atMs, offsetMs = offsetMs)
                 Text(
-                    text = "${sourceLabel(sync)} · ${triggerLabel(sync.trigger)} · ${sync.zone}",
+                    text = listOfNotNull(sourceLabel(sync), triggerLabel(sync.trigger), sync.zone.takeIf { it.isNotBlank() })
+                        .joinToString(" · "),
                     style = MaterialTheme.typography.bodyMedium,
                     color = muted,
                     modifier = Modifier.padding(top = 4.dp),
@@ -595,10 +596,11 @@ private fun relativeTime(elapsedMinutes: Long): String =
         else -> "${elapsedMinutes / (24 * 60)} days ago"
     }
 
-private fun sourceLabel(sync: SyncRecord): String =
+private fun sourceLabel(sync: SyncRecord): String? =
     when (sync.source) {
         ClockSource.NTP -> "Network time ±${sync.ntpRoundTripMs / 2} ms"
         ClockSource.PHONE -> "Phone clock"
+        null -> null
     }
 
 private fun triggerLabel(trigger: Trigger): String =

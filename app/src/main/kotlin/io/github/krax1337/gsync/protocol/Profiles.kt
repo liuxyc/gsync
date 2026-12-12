@@ -87,13 +87,15 @@ data class WatchProfile(
      * their steps is not known.
      */
     val hasSteps: Boolean = false,
+    /** Triggers for which the watch can apply a time write without returning the final acknowledgment. */
+    val optionalTimeAckTriggers: Set<Trigger> = emptySet(),
 )
 
 /**
  * The model table.
  *
- * Everything but the GW-BX5600 is taken from the table of izivkov/GShockAPI (`WatchInfo.kt`) and
- * has not been tried on a watch. As there, a model is found by its exact name. Left out on purpose,
+ * Register watch capabilities start from the table of izivkov/GShockAPI (`WatchInfo.kt`).
+ * As there, a model is found by its exact name. Left out on purpose,
  * although GShockAPI lists them: watches that stay connected all the time (DW-H5600, ECB-30),
  * watches with hands only (MTG, EQB, GST-B100), the first Bluetooth generation (GB-6900B), and
  * everything it files under "generic".
@@ -171,7 +173,8 @@ object WatchProfiles {
 
         // Digital squares: six clocks. Their fifth alarm is the snooze alarm (Casio's guides, not GShockAPI).
         val square = autoLight.copy(clocks = 6, lastAlarmIsSnooze = true, shortLight = "2 s", longLight = "4 s")
-        family(square, "GW-B5600", "GW-B5000", "GMW-B5000", "MRG-B5000", "GCW-B5000", "TRN-50")
+        family(square.copy(optionalTimeAckTriggers = setOf(Trigger.TIME_BUTTON, Trigger.AUTO_SYNC)), "GW-B5600")
+        family(square, "GW-B5000", "GMW-B5000", "MRG-B5000", "GCW-B5000", "TRN-50")
         // Later runs of the same watches advertise their name with a # at the end.
         family(square, "GW-B5600#", "GMW-B5000#", "MRG-B5000#")
         family(square.copy(settings = STANDARD.settings), "DW-B5600")

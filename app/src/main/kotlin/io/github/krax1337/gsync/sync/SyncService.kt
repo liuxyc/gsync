@@ -40,6 +40,7 @@ class SyncService : Service() {
         )
         startForeground(NOTIFICATION_ID, notification(manager.state.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
 
+        manager.connectionHistory.listener("foreground service started")
         scope.launch {
             manager.run()
             stopSelf()
@@ -58,6 +59,7 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        (application as GsyncApp).manager.connectionHistory.listener("foreground service destroyed")
         scope.cancel()
         super.onDestroy()
     }

@@ -41,10 +41,11 @@ enum class FaceChoice {
 }
 
 data class SyncRecord(
-    /** Instant the watch was set to, epoch ms. */
+    /** Reference time sent to the watch before fine adjustment, epoch ms. */
     val atMs: Long,
     val trigger: Trigger,
-    val source: ClockSource,
+    /** Older records may contain only the time and trigger. */
+    val source: ClockSource?,
     /** Round trip of the NTP exchange the time came from; 0 for [ClockSource.PHONE]. */
     val ntpRoundTripMs: Int,
     /** Difference between network time and the phone clock at sync time; 0 for [ClockSource.PHONE]. */
@@ -104,6 +105,8 @@ data class WatchState(
 
 /** What the UI can ask for. Edits are persisted first and reach the watch at the next opportunity. */
 interface WatchActions {
+    suspend fun diagnosticHistory(): String = ""
+
     /** Nearby Casio watches that are advertising right now and not paired yet. */
     fun discover(): Flow<Watch>
 
