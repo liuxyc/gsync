@@ -238,7 +238,7 @@ private fun CitiesSection() {
 /** Which city to choose on the watch for the zone this phone is in, next to the city it is set to. */
 @Composable
 private fun PhoneZoneCard(homeCity: String?) {
-    val phone = rememberPhoneZone()
+    val phone = rememberPhoneZone(homeCity)
 
     Surface(
         modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
@@ -247,16 +247,19 @@ private fun PhoneZoneCard(homeCity: String?) {
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(text = "Your phone is on ${phone.id} (${phone.offset}).", style = MaterialTheme.typography.bodyLarge)
-            if (phone.cities.isEmpty()) {
+            if (phone.homeMatch == HomeCityMatch.MATCH) {
+                Text("The home city matches this phone's time zone.", style = MaterialTheme.typography.bodyLarge)
+            } else if (phone.cities.isEmpty()) {
                 Text(
-                    text = "The watch has no city on this offset. The time is still set correctly.",
+                    text = "No built-in city has this standard offset.",
                     style = MaterialTheme.typography.bodyLarge,
                 )
             } else {
                 Text(
                     text = buildAnnotatedString {
-                        append("On the watch choose: ")
+                        append("Built-in cities for this offset include ")
                         withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(phone.cities) }
+                        append(".")
                     },
                     style = MaterialTheme.typography.bodyLarge,
                 )
