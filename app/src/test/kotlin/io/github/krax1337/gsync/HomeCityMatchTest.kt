@@ -14,7 +14,7 @@ class HomeCityMatchTest {
     private val winter = Instant.parse("2026-12-15T10:34:34Z")
     private val shanghai = ZoneId.of("Asia/Shanghai")
 
-    app/src/test/kotlin/io/github/krax1337/gsyncest
+    @Test
     fun `Shanghai from the home slot matches without changing the watch picker`() {
         val block = "0614001F005348414E4748414900000000000000000000".hexToFrame().copyOf(ClockBlocks.CITY_SIZE)
         val home = ClockBlocks.cityNames(block)[0]
@@ -23,14 +23,14 @@ class HomeCityMatchTest {
         assertEquals(listOf("SIN", "HKG", "BJS", "TPE"), WatchCities.matching(shanghai, winter).map { it.code })
     }
 
-    app/src/test/kotlin/io/github/krax1337/gsyncest
+    @Test
     fun `geographic names tolerate spaces and case and retain their offset when travelling`() {
         assertEquals(HomeCityMatch.MATCH, compareHomeCity(" Ho Chi Minh ", ZoneId.of("Asia/Ho_Chi_Minh"), winter))
         assertEquals(HomeCityMatch.MATCH, compareHomeCity("Shanghai", ZoneId.of("Asia/Singapore"), winter))
         assertEquals(HomeCityMatch.MISMATCH, compareHomeCity("Shanghai", ZoneId.of("Asia/Tokyo"), winter))
     }
 
-    app/src/test/kotlin/io/github/krax1337/gsyncest
+    @Test
     fun `built-in cities still compare by standard time including during summer`() {
         val summer = Instant.parse("2026-07-01T12:00:00Z")
         val berlin = ZoneId.of("Europe/Berlin")
@@ -40,7 +40,7 @@ class HomeCityMatchTest {
         assertEquals(HomeCityMatch.MISMATCH, compareHomeCity("TOKYO", shanghai, winter))
     }
 
-    app/src/test/kotlin/io/github/krax1337/gsyncest
+    @Test
     fun `a custom or missing name does not imply a mismatch`() {
         for (home in listOf(null, "", "  ", "CUSTOM", "HAI", "SHANGHAI WEST")) {
             assertEquals(HomeCityMatch.UNKNOWN, compareHomeCity(home, shanghai, winter))
