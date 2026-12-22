@@ -438,17 +438,11 @@ private fun SyncAge(atMs: Long, offsetMs: Long) {
     Text(text = relativeTime(minutes.longValue), style = MaterialTheme.typography.headlineSmall)
 }
 
-/**
- * The cities the watch was set to at the last sync. G-Sync does not set them, so a home city
- * that is not one for the zone this phone is in is pointed out, with the way to the guide when
- * there is one for the watch.
- */
+/** Only suggest a different built-in city when the home city's offset is known to differ. */
 @Composable
 private fun CityCard(home: String, world: List<String>, onOpenGuide: (() -> Unit)?) {
-    val phone = rememberPhoneZone()
-    val matches = phone.matches.any { it.name.equals(home, ignoreCase = true) }
-    // Without a city on the phone's offset there is nothing to compare the watch with.
-    val differs = !matches && phone.matches.isNotEmpty()
+    val phone = rememberPhoneZone(home)
+    val differs = phone.homeMatch == HomeCityMatch.MISMATCH && phone.cities.isNotEmpty()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Panel {
         // Another city on the watch, or the phone in another zone, resizes the card instead of jumping.
@@ -473,7 +467,7 @@ private fun CityCard(home: String, world: List<String>, onOpenGuide: (() -> Unit
                         color = muted,
                     )
                 }
-                if (matches) {
+                if (phone.homeMatch == HomeCityMatch.MATCH) {
                     Text(
                         text = "Matches this phone's time zone.",
                         style = MaterialTheme.typography.bodyMedium,

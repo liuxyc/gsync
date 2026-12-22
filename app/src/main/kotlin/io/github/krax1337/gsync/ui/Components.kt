@@ -504,7 +504,8 @@ internal class PhoneZone(
     /** "UTC+5", or "UTC+1 standard time" while the zone is on summer time. */
     val offset: String,
     /** The cities to choose on the watch for this zone; none when the watch has no city there. */
-    val matches: List<WatchCity>,
+    matches: List<WatchCity>,
+    val homeMatch: HomeCityMatch,
 ) {
     /** "SIN SINGAPORE, HKG HONG KONG or TPE TAIPEI"; empty when the watch has no city there. */
     val cities: String = matches.map { it.label(it.name) }.let { labels ->
@@ -512,13 +513,14 @@ internal class PhoneZone(
     }
 
     companion object {
-        fun of(zone: ZoneId, at: Instant): PhoneZone {
+        fun of(zone: ZoneId, at: Instant, homeCity: String?): PhoneZone {
             // Standard time is what the watch's cities are listed by, and what they are matched on.
             val standard = utcOffsetLabel(zone.rules.getStandardOffset(at).totalSeconds / 60)
             return PhoneZone(
                 id = zone.id,
                 offset = if (zone.rules.isDaylightSavings(at)) "$standard standard time" else standard,
                 matches = WatchCities.matching(zone, at),
+                homeMatch = compareHomeCity(homeCity, zone, at),
             )
         }
     }
@@ -529,13 +531,13 @@ internal class PhoneZone(
  * changes zone while the app is away, on a flight most of all.
  */
 @Composable
-internal fun rememberPhoneZone(): PhoneZone {
+internal fun rememberPhoneZone(homeCity: String?): PhoneZone {
     var zone by remember { mutableStateOf(ZoneId.systemDefault()) }
     LifecycleResumeEffect(Unit) {
         zone = ZoneId.systemDefault()
         onPauseOrDispose { }
     }
-    return remember(zone) { PhoneZone.of(zone, Instant.now()) }
+    return remember(zone, homeCity) { PhoneZone.of(zone, Instant.now(), homeCity) }
 }
 
 /** "KHI KARACHI" for the [name] given; the name alone for the two entries without a code. */
